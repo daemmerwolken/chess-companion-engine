@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess Companion - Stockfish
 // @namespace    chess-companion
-// @version      1.3.0
+// @version      1.4.0
 // @require      https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js
 // @downloadURL  https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
 // @updateURL    https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
@@ -50,6 +50,7 @@ style.textContent = [
 '#chess-companion .cc-best-from {outline:3px solid #facc15;outline-offset:-3px;}',
 '#chess-companion .cc-best-to {outline:3px solid #22c55e;outline-offset:-3px;}',
 '#cc-live label {display:block;font-size:12px;color:#c5cad5;}',
+'#cc-live select {width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;}',
 '#cc-live select {width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;}',
 '#cc-live input {width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;}',
 '#cc-live .cc-result {background:#292f3b;padding:10px;border-radius:8px;margin-top:10px;font-size:13px;line-height:1.8;}',
@@ -100,6 +101,8 @@ var liveEnabled = false;
 var liveLastFen = '';
 var liveDepth = 12;
 var liveMySide = 'w';
+var autoPlayEnabled = false;
+var autoMoveBusy = false;
 var liveSearchWaiter = null;
 var liveBestMove = '';
 var liveLastScore = null;
@@ -200,12 +203,15 @@ function engineButtons() {
   var reviewStart = document.getElementById('cc-review-start');
   var reviewStop = document.getElementById('cc-review-stop');
   var liveStart = document.getElementById('cc-live-start');
+  var liveAuto = document.getElementById('cc-live-auto');
   var liveStop = document.getElementById('cc-live-stop');
   if (start) start.disabled = !ready || searching || reviewing || liveEnabled;
   if (stop) stop.disabled = !searching || reviewing || liveEnabled;
   if (reviewStart) reviewStart.disabled = !ready || searching || reviewing || liveEnabled;
   if (reviewStop) reviewStop.disabled = !reviewing;
-  if (liveStart) liveStart.disabled = !ready || searching || reviewing || liveEnabled;
+  var botPage = isConfirmedBotPage();
+  if (liveStart) liveStart.disabled = !ready || searching || reviewing || liveEnabled || !botPage;
+  if (liveAuto) liveAuto.disabled = !ready || searching || reviewing || autoPlayEnabled || !botPage;
   if (liveStop) liveStop.disabled = !liveEnabled;
 }
 
@@ -247,6 +253,8 @@ function cleanupWorker() {
     pendingLiveSearch.reject(new Error('Stockfish worker stopped.'));
   }
   liveEnabled = false;
+  autoPlayEnabled = false;
+  autoMoveBusy = false;
   reviewing = false;
   reviewStopRequested = true;
   clearTimeout(searchTimer);
@@ -454,6 +462,15 @@ function validFen(fen) {
 }
 
 // ANALYSIS CONTROLS
+
+function isConfirmedBotPage() {
+  var path = window.location.pathname;
+  return path === '/play/computer' ||
+    path.indexOf('/play/computer/') === 0 ||
+    path === '/play/bots' ||
+    path.indexOf('/play/bots/') === 0 ||
+    /^\/game\/computer(?:\/|$)/.test(path);
+}
 
 function startAnalysis() {
   if (!ready || searching || reviewing || liveEnabled || !worker) return;
@@ -770,12 +787,13 @@ function liveHTML() {
   return [
     '<div id="cc-live">',
     '<strong>♟ Live Stockfish</strong>',
-    '<p style="font-size:11px;color:#aeb6c5;line-height:1.5">Only suggests moves for your selected color, on your turn. Use bot practice or games where everyone agrees.</p>',
+    '<p style="font-size:11px;color:#aeb6c5;line-height:1.5">Live suggestions and optional auto-play are restricted to recognised Chess.com computer-bot game URLs. Auto-play never runs on human-game pages.</p>',
     '<label for="cc-live-side">I am playing as</label>',
     '<select id="cc-live-side"><option value="w">White</option><option value="b">Black</option></select>',
     '<label for="cc-live-depth">Analysis depth (6–20)</label>',
     '<input id="cc-live-depth" type="number" min="6" max="20" value="12">',
-    '<div class="cc-row"><button id="cc-live-start" disabled>Start live analysis</button><button id="cc-live-stop" disabled>Stop</button></div>',
+    '<div class="cc-row"><button id="cc-live-start" disabled>Start analysis</button><button id="cc-live-auto" disabled>Auto-play bot game</button></div>',
+    '<div class="cc-row"><button id="cc-live-stop" disabled>Stop</button></div>',
     '<div class="cc-result">',
     '<div>Best move: <strong id="cc-live-bestmove">—</strong></div>',
     '<div>Evaluation: <strong id="cc-live-evaluation">—</strong></div>',
@@ -889,9 +907,10 @@ function searchLiveFen(fen) {
 
 async function analyseLivePosition(fen) {
   try {
+    if (!isConfirmedBotPage()) throw new Error('Bot-game page not confirmed.');
     liveStatus('Stockfish is analysing the current position...');
     var result = await searchLiveFen(fen);
-    if (!liveEnabled) return;
+    if (!liveEnabled || !isConfirmedBotPage()) return;
 
     var latestFen = readCurrentFen();
     if (latestFen !== fen) {
@@ -930,13 +949,19 @@ async function analyseLivePosition(fen) {
     liveStatus(liveBestMove
       ? 'Best move is highlighted: yellow = from, green = to.'
       : 'No legal move in this position.');
+    if (autoPlayEnabled && liveBestMove) await executeBotMove(fen, liveBestMove);
   } catch (error) {
     if (liveEnabled) liveStatus('Live analysis error: ' + error.message);
   }
 }
 
 function updateLivePosition() {
-  if (!liveEnabled || !ready || !worker || reviewing) return;
+  if (!liveEnabled || !ready || !worker || reviewing || autoMoveBusy) return;
+  if (!isConfirmedBotPage()) {
+    stopLiveAnalysis();
+    liveStatus('Live mode is locked: this URL is not a confirmed Chess.com bot game.');
+    return;
+  }
   var fen = readCurrentFen();
   if (!fen) {
     liveStatus('Could not read a complete Chess.com position. Make sure a game board is open.');
@@ -969,6 +994,10 @@ function updateLivePosition() {
 }
 
 function startLiveAnalysis() {
+  if (!isConfirmedBotPage()) {
+    liveStatus('Live analysis is available only on confirmed Chess.com bot-game pages.');
+    return;
+  }
   if (!ready || searching || reviewing || liveEnabled || !worker) return;
   var depthField = document.getElementById('cc-live-depth');
   var sideField = document.getElementById('cc-live-side');
@@ -986,11 +1015,212 @@ function startLiveAnalysis() {
 }
 
 function stopLiveAnalysis() {
-  if (!liveEnabled) return;
   liveEnabled = false;
+  autoPlayEnabled = false;
+  autoMoveBusy = false;
   liveLastFen = '';
-  liveStatus('Live analysis stopped.');
+  liveStatus('Live analysis and auto-play stopped.');
   engineButtons();
+}
+
+function autoPlayStart() {
+  if (!isConfirmedBotPage()) {
+    liveStatus('Auto-play blocked: this is not a confirmed Chess.com computer-bot game URL.');
+    return;
+  }
+  if (!ready || searching || reviewing || autoPlayEnabled || !worker) return;
+
+  var sideField = document.getElementById('cc-live-side');
+  var depthField = document.getElementById('cc-live-depth');
+  liveMySide = sideField && sideField.value === 'b' ? 'b' : 'w';
+  liveDepth = Math.max(6, Math.min(20, Number(depthField && depthField.value) || 12));
+
+  autoPlayEnabled = true;
+  liveEnabled = true;
+  liveLastFen = '';
+  liveBestMove = '';
+  liveLastScore = null;
+  liveLastSan = '';
+  worker.postMessage('setoption name UCI_LimitStrength value false');
+  worker.postMessage('ucinewgame');
+  engineButtons();
+
+  liveStatus('Auto-play enabled for this confirmed bot game. Waiting for your turn.');
+  updateLivePosition();
+}
+
+function autoDelay(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+function squareCenter(square, rect, flipped) {
+  if (!/^[a-h][1-8]$/.test(square)) throw new Error('Invalid square: ' + square);
+  var file = square.charCodeAt(0) - 97;
+  var rank = Number(square[1]) - 1;
+  var col = flipped ? 7 - file : file;
+  var row = flipped ? rank : 7 - rank;
+  return {
+    x: rect.left + (col + 0.5) * rect.width / 8,
+    y: rect.top + (row + 0.5) * rect.height / 8
+  };
+}
+
+function dispatchBoardInput(type, point, buttons) {
+  var target = document.elementFromPoint(point.x, point.y) || findBoard();
+  if (!target) throw new Error('Chessboard target not found.');
+
+  var init = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    clientX: point.x,
+    clientY: point.y,
+    screenX: point.x + window.screenX,
+    screenY: point.y + window.screenY,
+    button: 0,
+    buttons: buttons,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    width: 1,
+    height: 1,
+    pressure: buttons ? 0.5 : 0
+  };
+
+  var event = type.indexOf('pointer') === 0
+    ? new PointerEvent(type, init)
+    : new MouseEvent(type, init);
+  target.dispatchEvent(event);
+}
+
+async function dragBoardMove(fromPoint, toPoint) {
+  dispatchBoardInput('pointerdown', fromPoint, 1);
+  dispatchBoardInput('mousedown', fromPoint, 1);
+  await autoDelay(35);
+
+  for (var step = 1; step <= 6; step++) {
+    var point = {
+      x: fromPoint.x + (toPoint.x - fromPoint.x) * step / 6,
+      y: fromPoint.y + (toPoint.y - fromPoint.y) * step / 6
+    };
+    dispatchBoardInput('pointermove', point, 1);
+    dispatchBoardInput('mousemove', point, 1);
+    await autoDelay(15);
+  }
+
+  dispatchBoardInput('pointerup', toPoint, 0);
+  dispatchBoardInput('mouseup', toPoint, 0);
+}
+
+async function chooseBotPromotion(promotion) {
+  var until = Date.now() + 2200;
+  var picker = null;
+  while (Date.now() < until) {
+    picker = document.querySelector('.promotion-window, .promotion-menu, wc-promotion-window');
+    if (picker) break;
+    await autoDelay(50);
+  }
+  if (!picker) throw new Error('Promotion picker did not appear; auto-play stopped.');
+
+  var wanted = liveMySide + promotion.toLowerCase();
+  var choice = Array.from(picker.querySelectorAll('*')).find(function (el) {
+    return el.classList && el.classList.contains(wanted);
+  });
+  if (!choice) throw new Error('Could not identify the promotion piece; auto-play stopped.');
+
+  var rect = choice.getBoundingClientRect();
+  var point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  dispatchBoardInput('pointerdown', point, 1);
+  dispatchBoardInput('mousedown', point, 1);
+  await autoDelay(25);
+  dispatchBoardInput('pointerup', point, 0);
+  dispatchBoardInput('mouseup', point, 0);
+  dispatchBoardInput('click', point, 0);
+}
+
+async function executeBotMove(fen, uci) {
+  if (!autoPlayEnabled || !isConfirmedBotPage() || autoMoveBusy) return;
+
+  var currentFen = readCurrentFen();
+  if (currentFen !== fen || currentFen.split(/\s+/)[1] !== liveMySide) return;
+
+  var boardEl = findBoard();
+  if (!boardEl) {
+    stopLiveAnalysis();
+    liveStatus('Auto-play stopped: Chess.com board was not found.');
+    return;
+  }
+
+  if (typeof Chess !== 'function') {
+    stopLiveAnalysis();
+    liveStatus('Auto-play stopped: chess move validator is unavailable.');
+    return;
+  }
+
+  var chess;
+  var legalMove;
+  try {
+    chess = new Chess(fen);
+    legalMove = chess.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci.length > 4 ? uci.slice(4, 5) : undefined
+    });
+  } catch (error) {
+    legalMove = null;
+  }
+  if (!legalMove) {
+    stopLiveAnalysis();
+    liveStatus('Auto-play stopped: Stockfish returned a move that did not pass legal-move validation.');
+    return;
+  }
+
+  var rect = boardEl.getBoundingClientRect();
+  if (!rect.width || !rect.height) {
+    stopLiveAnalysis();
+    liveStatus('Auto-play stopped: board geometry is unavailable.');
+    return;
+  }
+
+  autoMoveBusy = true;
+  engineButtons();
+  liveStatus('Playing Stockfish’s legal move on the confirmed bot board...');
+
+  try {
+    if (!isConfirmedBotPage() || readCurrentFen() !== fen) {
+      throw new Error('The board or game page changed before the move could be sent.');
+    }
+
+    var flipped = boardEl.classList.contains('flipped');
+    var fromPoint = squareCenter(uci.slice(0, 2), rect, flipped);
+    var toPoint = squareCenter(uci.slice(2, 4), rect, flipped);
+    await dragBoardMove(fromPoint, toPoint);
+
+    if (uci.length > 4) await chooseBotPromotion(uci.slice(4, 5));
+
+    var changed = false;
+    var deadline = Date.now() + 3500;
+    while (Date.now() < deadline) {
+      if (!autoPlayEnabled || !isConfirmedBotPage()) throw new Error('Bot-game guard no longer allows auto-play.');
+      var observedFen = readCurrentFen();
+      if (observedFen && observedFen !== fen) {
+        changed = true;
+        break;
+      }
+      await autoDelay(100);
+    }
+
+    if (!changed) throw new Error('Chess.com did not confirm the move. Auto-play has been stopped.');
+    liveLastFen = '';
+    liveStatus('Move sent. Waiting for the bot response...');
+  } catch (error) {
+    stopLiveAnalysis();
+    liveStatus('Auto-play stopped safely: ' + error.message);
+  } finally {
+    autoMoveBusy = false;
+    engineButtons();
+  }
 }
 
 // TABS
@@ -1018,6 +1248,7 @@ function showTab(tab) {
   if (tab === 'live') {
     content.innerHTML = liveHTML();
     document.getElementById('cc-live-start').addEventListener('click', startLiveAnalysis);
+    document.getElementById('cc-live-auto').addEventListener('click', autoPlayStart);
     document.getElementById('cc-live-stop').addEventListener('click', stopLiveAnalysis);
     var liveSideField = document.getElementById('cc-live-side');
     if (liveSideField) {
@@ -1032,7 +1263,8 @@ function showTab(tab) {
       });
     }
     engineButtons();
-    if (ready) liveStatus(liveEnabled ? 'Live analysis is running.' : 'Stockfish ready. Start live analysis when your board is ready.');
+    if (!isConfirmedBotPage()) liveStatus('Live analysis and auto-play are locked to recognised Chess.com bot-game URLs.');
+    else if (ready) liveStatus(autoPlayEnabled ? 'Auto-play is enabled for this bot game.' : liveEnabled ? 'Live analysis is running.' : 'Stockfish ready. Start analysis or bot auto-play.');
     else loadEngine();
     if (liveEnabled) {
       var cachedFen = readCurrentFen();
