@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess Companion - Stockfish
 // @namespace    chess-companion
-// @version      1.4.1
+// @version      1.4.2
 // @require      https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js
 // @downloadURL  https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
 // @updateURL    https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
@@ -174,10 +174,9 @@ function engineHTML() {
     '<br>',
     '<label for="cc-fen">Study position (FEN)</label>',
     '<textarea id="cc-fen" rows="4">rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1</textarea>',
-    '<label for="cc-elo">Approximate playing strength</label>',
-    '<input id="cc-elo" type="number" min="1320" max="3190" value="1800">',
-    '<label for="cc-depth">Analysis depth (1–20)</label>',
-    '<input id="cc-depth" type="number" min="1" max="20" value="12">',
+    '<div class="cc-result">Strength: <strong>Full Stockfish strength — Elo limiter OFF</strong></div>',
+    '<label for="cc-depth">Analysis depth (1–20, default maximum)</label>',
+    '<input id="cc-depth" type="number" min="1" max="20" value="20">',
     '<div class="cc-row"><button id="cc-start" disabled>Start analysis</button><button id="cc-stop" disabled>Stop</button></div>',
     '<div class="cc-result">',
     '<div>Evaluation: <strong id="cc-evaluation">—</strong></div>',
@@ -484,12 +483,8 @@ function startAnalysis() {
   var depth = Math.max(1, Math.min(
     20, Number(document.getElementById('cc-depth').value) || 12
   ));
-  var elo = Math.max(1320, Math.min(
-    3190, Number(document.getElementById('cc-elo').value) || 1800
-  ));
-
-  worker.postMessage('setoption name UCI_LimitStrength value true');
-  worker.postMessage('setoption name UCI_Elo value ' + elo);
+  // Always use Stockfish's full engine strength; depth remains adjustable.
+  worker.postMessage('setoption name UCI_LimitStrength value false');
   worker.postMessage('ucinewgame');
   worker.postMessage('position fen ' + fen);
 
@@ -544,8 +539,8 @@ function reviewHTML() {
     '<p style="font-size:11px;color:#aeb6c5;line-height:1.5">Paste the PGN of a finished game from Chess.com. Stockfish will examine both the position before and after every move.</p>',
     '<label for="cc-pgn" style="display:block;font-size:12px;color:#c5cad5">Game PGN</label>',
     '<textarea id="cc-pgn" rows="7" placeholder="[Event ...]&#10;1. e4 e5 2. Nf3 Nc6 ..."></textarea>',
-    '<label for="cc-review-depth" style="display:block;font-size:12px;color:#c5cad5">Review depth (6–16)</label>',
-    '<input id="cc-review-depth" type="number" min="6" max="16" value="10" style="width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;">',
+    '<label for="cc-review-depth" style="display:block;font-size:12px;color:#c5cad5">Review depth (6–20, default maximum)</label>',
+    '<input id="cc-review-depth" type="number" min="6" max="20" value="20" style="width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;">',
     '<div class="cc-row"><button id="cc-review-start" disabled>Review all moves</button><button id="cc-review-stop" disabled>Stop</button></div>',
     '<div id="cc-review-status">Preparing Stockfish...</div>',
     '<div id="cc-review-summary"></div>',
@@ -700,7 +695,7 @@ async function runGameReview() {
     return;
   }
 
-  var depth = Math.max(6, Math.min(16, Number(depthField && depthField.value) || 10));
+  var depth = Math.max(6, Math.min(20, Number(depthField && depthField.value) || 20));
   var tbody = document.getElementById('cc-review-body');
   var summary = document.getElementById('cc-review-summary');
   if (tbody) tbody.replaceChildren();
@@ -790,8 +785,8 @@ function liveHTML() {
     '<p style="font-size:11px;color:#aeb6c5;line-height:1.5">Live suggestions and optional auto-play are restricted to recognised Chess.com computer-bot game URLs. Auto-play never runs on human-game pages.</p>',
     '<label for="cc-live-side">I am playing as</label>',
     '<select id="cc-live-side"><option value="w">White</option><option value="b">Black</option></select>',
-    '<label for="cc-live-depth">Analysis depth (6–20)</label>',
-    '<input id="cc-live-depth" type="number" min="6" max="20" value="12">',
+    '<label for="cc-live-depth">Analysis depth (6–20, default maximum)</label>',
+    '<input id="cc-live-depth" type="number" min="6" max="20" value="20">',
     '<div class="cc-row"><button id="cc-live-start" disabled>Start analysis</button><button id="cc-live-auto" disabled>Auto-play bot game</button></div>',
     '<div class="cc-row"><button id="cc-live-stop" disabled>Stop</button></div>',
     '<div class="cc-result">',
@@ -1002,7 +997,7 @@ function startLiveAnalysis() {
   var depthField = document.getElementById('cc-live-depth');
   var sideField = document.getElementById('cc-live-side');
   liveMySide = sideField && sideField.value === 'b' ? 'b' : 'w';
-  liveDepth = Math.max(6, Math.min(20, Number(depthField && depthField.value) || 12));
+  liveDepth = Math.max(6, Math.min(20, Number(depthField && depthField.value) || 20));
   liveEnabled = true;
   liveLastFen = '';
   liveBestMove = '';
@@ -1033,7 +1028,7 @@ function autoPlayStart() {
   var sideField = document.getElementById('cc-live-side');
   var depthField = document.getElementById('cc-live-depth');
   liveMySide = sideField && sideField.value === 'b' ? 'b' : 'w';
-  liveDepth = Math.max(6, Math.min(20, Number(depthField && depthField.value) || 12));
+  liveDepth = Math.max(6, Math.min(20, Number(depthField && depthField.value) || 20));
 
   autoPlayEnabled = true;
   liveEnabled = true;
@@ -1076,7 +1071,6 @@ function dispatchBoardInput(type, point, buttons) {
     bubbles: true,
     cancelable: true,
     composed: true,
-    view: window,
     clientX: point.x,
     clientY: point.y,
     screenX: point.x + window.screenX,
