@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         Chess Companion - Stockfish
 // @namespace    chess-companion
-// @version      1.1.0
+// @version      1.2.0
 // @require      https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js
 // @downloadURL  https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
 // @updateURL    https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
 // @description  Post-game move-by-move Stockfish review for Chess.com
 // @match        https://www.chess.com/*
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      daemmerwolken.github.io
 // @run-at       document-idle
 // ==/UserScript==
@@ -44,7 +45,14 @@ style.textContent = [
 '#cc-engine textarea,#cc-engine input {width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;font-family:monospace;}',
 '#cc-engine label {display:block;font-size:12px;color:#c5cad5;}',
 '#cc-engine .cc-result {background:#292f3b;padding:10px;border-radius:8px;margin-top:10px;font-size:13px;line-height:1.8;}',
-'#cc-engine .cc-row {display:flex;gap:7px;} #cc-engine .cc-row button, #cc-review .cc-row button {flex:1;}',
+'#cc-engine .cc-row {display:flex;gap:7px;} #cc-engine .cc-row button, #cc-review .cc-row button, #cc-live .cc-row button {flex:1;}',
+'#chess-companion #cc-live-board {display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));width:100%;aspect-ratio:1/1;box-sizing:border-box;overflow:hidden;border:2px solid #555;margin-top:10px;}',
+'#chess-companion .cc-best-from {outline:3px solid #facc15;outline-offset:-3px;}',
+'#chess-companion .cc-best-to {outline:3px solid #22c55e;outline-offset:-3px;}',
+'#cc-live label {display:block;font-size:12px;color:#c5cad5;}',
+'#cc-live input {width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;}',
+'#cc-live .cc-result {background:#292f3b;padding:10px;border-radius:8px;margin-top:10px;font-size:13px;line-height:1.8;}',
+'#cc-live-status {font-size:12px;color:#c5cad5;margin-top:10px;}' ,
 '#cc-review-status {font-size:12px;color:#c5cad5;margin-top:10px;}',
 '#cc-review-results {overflow-x:auto;max-height:360px;margin-top:10px;}',
 '#cc-review-results table {border-collapse:collapse;width:100%;font-size:10px;white-space:nowrap;}',
@@ -60,6 +68,7 @@ panel.innerHTML = [
 '<div id="cc-tabs">',
 '<button data-tab="analysis" class="active">Analysis</button>',
 '<button data-tab="engine">Engine</button>',
+'<button data-tab="live">Live</button>',
 '<button data-tab="review">Review</button>',
 '<button data-tab="history">History</button>',
 '<button data-tab="appearance">Style</button>',
@@ -86,6 +95,11 @@ var searching = false;
 var reviewing = false;
 var reviewStopRequested = false;
 var reviewSearchWaiter = null;
+var liveEnabled = false;
+var liveLastFen = '';
+var liveDepth = 12;
+var liveSearchWaiter = null;
+var liveBestMove = '';
 var startupTimer = null;
 var searchTimer = null;
 
@@ -181,10 +195,14 @@ function engineButtons() {
   var stop = document.getElementById('cc-stop');
   var reviewStart = document.getElementById('cc-review-start');
   var reviewStop = document.getElementById('cc-review-stop');
-  if (start) start.disabled = !ready || searching || reviewing;
-  if (stop) stop.disabled = !searching || reviewing;
-  if (reviewStart) reviewStart.disabled = !ready || searching || reviewing;
+  var liveStart = document.getElementById('cc-live-start');
+  var liveStop = document.getElementById('cc-live-stop');
+  if (start) start.disabled = !ready || searching || reviewing || liveEnabled;
+  if (stop) stop.disabled = !searching || reviewing || liveEnabled;
+  if (reviewStart) reviewStart.disabled = !ready || searching || reviewing || liveEnabled;
   if (reviewStop) reviewStop.disabled = !reviewing;
+  if (liveStart) liveStart.disabled = !ready || searching || reviewing || liveEnabled;
+  if (liveStop) liveStop.disabled = !liveEnabled;
 }
 
 // PRIVILEGED DOWNLOAD
@@ -218,6 +236,13 @@ function cleanupWorker() {
     reviewSearchWaiter = null;
     pendingReviewSearch.reject(new Error('Stockfish worker stopped.'));
   }
+  if (liveSearchWaiter) {
+    clearTimeout(liveSearchWaiter.timeout);
+    var pendingLiveSearch = liveSearchWaiter;
+    liveSearchWaiter = null;
+    pendingLiveSearch.reject(new Error('Stockfish worker stopped.'));
+  }
+  liveEnabled = false;
   reviewing = false;
   reviewStopRequested = true;
   clearTimeout(searchTimer);
@@ -336,6 +361,9 @@ function handleEngineMessage(message) {
     if (score && reviewSearchWaiter) {
       reviewSearchWaiter.score = { type: score[1], value: Number(score[2]) };
     }
+    if (score && liveSearchWaiter) {
+      liveSearchWaiter.score = { type: score[1], value: Number(score[2]) };
+    }
     var nodes = text.match(/\bnodes (\d+)/);
     var pv = text.match(/\bpv ((?:[a-h][1-8]){2}[qrbn]?)/);
 
@@ -372,6 +400,15 @@ function handleEngineMessage(message) {
       clearTimeout(completedSearch.timeout);
       searching = false;
       completedSearch.resolve({ score: completedSearch.score, bestmove: move });
+      engineButtons();
+      return;
+    }
+    if (liveSearchWaiter) {
+      var completedLiveSearch = liveSearchWaiter;
+      liveSearchWaiter = null;
+      clearTimeout(completedLiveSearch.timeout);
+      searching = false;
+      completedLiveSearch.resolve({ score: completedLiveSearch.score, bestmove: move });
       engineButtons();
       return;
     }
@@ -415,7 +452,7 @@ function validFen(fen) {
 // ANALYSIS CONTROLS
 
 function startAnalysis() {
-  if (!ready || searching || reviewing || !worker) return;
+  if (!ready || searching || reviewing || liveEnabled || !worker) return;
 
   var fen = document.getElementById('cc-fen').value.trim();
   if (!validFen(fen)) {
@@ -458,6 +495,10 @@ function startAnalysis() {
 }
 
 function stopAnalysis() {
+  if (liveEnabled) {
+    stopLiveAnalysis();
+    return;
+  }
   if (reviewing) {
     stopGameReview();
     return;
@@ -619,7 +660,7 @@ function setReviewTabLock(locked) {
 }
 
 async function runGameReview() {
-  if (reviewing || !ready || !worker) return;
+  if (reviewing || liveEnabled || !ready || !worker) return;
 
   var pgnField = document.getElementById('cc-pgn');
   var depthField = document.getElementById('cc-review-depth');
@@ -717,6 +758,197 @@ function stopGameReview() {
   engineButtons();
 }
 
+
+// LIVE POSITION ANALYSIS
+// Read-only: this mode displays a best-move suggestion and never plays a move.
+
+function liveHTML() {
+  return [
+    '<div id="cc-live">',
+    '<strong>♟ Live Stockfish</strong>',
+    '<p style="font-size:11px;color:#aeb6c5;line-height:1.5">For bot practice or friendly games where everyone agrees. Shows a best-move suggestion; it never moves a piece for you.</p>',
+    '<label for="cc-live-depth">Analysis depth (6–20)</label>',
+    '<input id="cc-live-depth" type="number" min="6" max="20" value="12">',
+    '<div class="cc-row"><button id="cc-live-start" disabled>Start live analysis</button><button id="cc-live-stop" disabled>Stop</button></div>',
+    '<div class="cc-result">',
+    '<div>Best move: <strong id="cc-live-bestmove">—</strong></div>',
+    '<div>Evaluation: <strong id="cc-live-evaluation">—</strong></div>',
+    '<div>Engine depth: <strong id="cc-live-depth-result">—</strong></div>',
+    '</div>',
+    '<div id="cc-live-board"></div>',
+    '<div id="cc-live-status">Stockfish is starting...</div>',
+    '</div>'
+  ].join('');
+}
+
+function liveStatus(message) {
+  var el = document.getElementById('cc-live-status');
+  if (el) el.textContent = message;
+}
+
+function readCurrentFen() {
+  var raw = null;
+  try {
+    var pageDoc = typeof unsafeWindow !== 'undefined' && unsafeWindow.document
+      ? unsafeWindow.document : document;
+    var pageBoard = pageDoc.querySelector('wc-chess-board') ||
+      pageDoc.querySelector('chess-board');
+    if (pageBoard && pageBoard.game && typeof pageBoard.game.getFEN === 'function') {
+      raw = pageBoard.game.getFEN();
+    }
+  } catch (error) {
+    console.debug('Chess Companion: page FEN read unavailable.', error);
+  }
+
+  if (!raw) {
+    var boardEl = findBoard();
+    if (boardEl) {
+      raw = boardEl.getAttribute('game-fen') ||
+        boardEl.getAttribute('fen') ||
+        boardEl.getAttribute('data-fen');
+    }
+  }
+
+  if (typeof raw !== 'string') return null;
+  raw = raw.trim().replace(/\s+/g, ' ');
+  return validFen(raw) ? raw : null;
+}
+
+function drawLiveMiniBoard(bestmove) {
+  var liveBoard = document.getElementById('cc-live-board');
+  if (!liveBoard) return;
+  var chessBoard = findBoard();
+  if (!chessBoard) return;
+
+  var pieces = readPieces(chessBoard);
+  var from = bestmove && bestmove.length >= 4 ? bestmove.slice(0, 2) : '';
+  var to = bestmove && bestmove.length >= 4 ? bestmove.slice(2, 4) : '';
+  function squareKey(coord) {
+    if (!coord || !/^[a-h][1-8]$/.test(coord)) return '';
+    return String('abcdefgh'.indexOf(coord[0]) + 1) + coord[1];
+  }
+  var fromKey = squareKey(from);
+  var toKey = squareKey(to);
+  var fragment = document.createDocumentFragment();
+
+  for (var rank = 8; rank >= 1; rank--) {
+    for (var file = 1; file <= 8; file++) {
+      var key = String(file) + String(rank);
+      var square = document.createElement('div');
+      square.className = 'cc-square ' +
+        ((rank + file) % 2 ? 'cc-dark' : 'cc-light');
+      if (key === fromKey) square.classList.add('cc-best-from');
+      if (key === toKey) square.classList.add('cc-best-to');
+      var piece = pieces[key];
+      if (piece) {
+        square.textContent = symbols[piece] || '';
+        square.classList.add(piece.charAt(0) === 'w' ? 'cc-white-piece' : 'cc-black-piece');
+      }
+      fragment.appendChild(square);
+    }
+  }
+  liveBoard.replaceChildren(fragment);
+}
+
+function formatLiveScore(score) {
+  if (!score) return 'Unavailable';
+  if (score.type === 'mate') return 'Mate in ' + score.value + ' (side to move)';
+  return (score.value >= 0 ? '+' : '') + (score.value / 100).toFixed(2) + ' (side to move)';
+}
+
+function searchLiveFen(fen) {
+  return new Promise(function (resolve, reject) {
+    if (!worker || !ready || searching) {
+      reject(new Error('Stockfish is busy or not ready.'));
+      return;
+    }
+    var request = { score: null, resolve: resolve, reject: reject, timeout: null };
+    liveSearchWaiter = request;
+    searching = true;
+    engineButtons();
+
+    worker.postMessage('position fen ' + fen);
+    worker.postMessage('go depth ' + liveDepth);
+
+    request.timeout = setTimeout(function () {
+      if (liveSearchWaiter !== request) return;
+      liveSearchWaiter = null;
+      searching = false;
+      worker.postMessage('stop');
+      engineButtons();
+      reject(new Error('Live analysis timed out. Try a lower depth.'));
+    }, 120000);
+  });
+}
+
+async function analyseLivePosition(fen) {
+  try {
+    liveStatus('Stockfish is analysing the current position...');
+    var result = await searchLiveFen(fen);
+    if (!liveEnabled) return;
+
+    var latestFen = readCurrentFen();
+    if (latestFen !== fen) {
+      liveStatus('The board changed during analysis. Checking the new position...');
+      liveLastFen = '';
+      return;
+    }
+
+    liveBestMove = result.bestmove === '(none)' ? '' : result.bestmove;
+    var san = uciToSan(fen, liveBestMove);
+    var moveEl = document.getElementById('cc-live-bestmove');
+    var evalEl = document.getElementById('cc-live-evaluation');
+    var depthEl = document.getElementById('cc-live-depth-result');
+    if (moveEl) moveEl.textContent = san || 'No legal move';
+    if (evalEl) evalEl.textContent = formatLiveScore(result.score);
+    if (depthEl) depthEl.textContent = liveDepth;
+    drawLiveMiniBoard(liveBestMove);
+    liveStatus(liveBestMove
+      ? 'Best move is highlighted: yellow = from, green = to.'
+      : 'No legal move in this position.');
+  } catch (error) {
+    if (liveEnabled) liveStatus('Live analysis error: ' + error.message);
+  }
+}
+
+function updateLivePosition() {
+  if (!liveEnabled || !ready || !worker || reviewing) return;
+  var fen = readCurrentFen();
+  if (!fen) {
+    liveStatus('Could not read a complete Chess.com position. Make sure a game board is open.');
+    return;
+  }
+  if (fen === liveLastFen || searching) return;
+  liveLastFen = fen;
+  var moveEl = document.getElementById('cc-live-bestmove');
+  var evalEl = document.getElementById('cc-live-evaluation');
+  if (moveEl) moveEl.textContent = 'Analysing...';
+  if (evalEl) evalEl.textContent = '—';
+  drawLiveMiniBoard('');
+  analyseLivePosition(fen);
+}
+
+function startLiveAnalysis() {
+  if (!ready || searching || reviewing || liveEnabled || !worker) return;
+  var depthField = document.getElementById('cc-live-depth');
+  liveDepth = Math.max(6, Math.min(20, Number(depthField && depthField.value) || 12));
+  liveEnabled = true;
+  liveLastFen = '';
+  liveBestMove = '';
+  worker.postMessage('setoption name UCI_LimitStrength value false');
+  worker.postMessage('ucinewgame');
+  engineButtons();
+  updateLivePosition();
+}
+
+function stopLiveAnalysis() {
+  if (!liveEnabled) return;
+  liveEnabled = false;
+  liveLastFen = '';
+  liveStatus('Live analysis stopped.');
+  engineButtons();
+}
+
 // TABS
 
 function showTab(tab) {
@@ -737,6 +969,16 @@ function showTab(tab) {
     engineButtons();
     if (ready) engineStatus('Stockfish ready.');
     else loadEngine();
+  }
+
+  if (tab === 'live') {
+    content.innerHTML = liveHTML();
+    document.getElementById('cc-live-start').addEventListener('click', startLiveAnalysis);
+    document.getElementById('cc-live-stop').addEventListener('click', stopLiveAnalysis);
+    engineButtons();
+    if (ready) liveStatus(liveEnabled ? 'Live analysis is running.' : 'Stockfish ready. Start live analysis when your board is ready.');
+    else loadEngine();
+    if (liveEnabled) updateLivePosition();
   }
 
   if (tab === 'review') {
@@ -785,7 +1027,10 @@ panel.querySelector('#cc-hide').addEventListener('click', function () {
 
 drawBoard({});
 updateBoard();
-var boardTimer = setInterval(updateBoard, 1500);
+var boardTimer = setInterval(function () {
+  updateBoard();
+  updateLivePosition();
+}, 1200);
 
 window.addEventListener('pagehide', function () {
   clearInterval(boardTimer);
