@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess Companion - Stockfish
 // @namespace    chess-companion
-// @version      1.2.1
+// @version      1.3.0
 // @require      https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js
 // @downloadURL  https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
 // @updateURL    https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
@@ -50,6 +50,7 @@ style.textContent = [
 '#chess-companion .cc-best-from {outline:3px solid #facc15;outline-offset:-3px;}',
 '#chess-companion .cc-best-to {outline:3px solid #22c55e;outline-offset:-3px;}',
 '#cc-live label {display:block;font-size:12px;color:#c5cad5;}',
+'#cc-live select {width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;}',
 '#cc-live input {width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;}',
 '#cc-live .cc-result {background:#292f3b;padding:10px;border-radius:8px;margin-top:10px;font-size:13px;line-height:1.8;}',
 '#cc-live-status {font-size:12px;color:#c5cad5;margin-top:10px;}' ,
@@ -98,6 +99,7 @@ var reviewSearchWaiter = null;
 var liveEnabled = false;
 var liveLastFen = '';
 var liveDepth = 12;
+var liveMySide = 'w';
 var liveSearchWaiter = null;
 var liveBestMove = '';
 var liveLastScore = null;
@@ -768,7 +770,9 @@ function liveHTML() {
   return [
     '<div id="cc-live">',
     '<strong>♟ Live Stockfish</strong>',
-    '<p style="font-size:11px;color:#aeb6c5;line-height:1.5">For bot practice or friendly games where everyone agrees. Shows a best-move suggestion; it never moves a piece for you.</p>',
+    '<p style="font-size:11px;color:#aeb6c5;line-height:1.5">Only suggests moves for your selected color, on your turn. Use bot practice or games where everyone agrees.</p>',
+    '<label for="cc-live-side">I am playing as</label>',
+    '<select id="cc-live-side"><option value="w">White</option><option value="b">Black</option></select>',
     '<label for="cc-live-depth">Analysis depth (6–20)</label>',
     '<input id="cc-live-depth" type="number" min="6" max="20" value="12">',
     '<div class="cc-row"><button id="cc-live-start" disabled>Start live analysis</button><button id="cc-live-stop" disabled>Stop</button></div>',
@@ -924,6 +928,22 @@ function updateLivePosition() {
     liveStatus('Could not read a complete Chess.com position. Make sure a game board is open.');
     return;
   }
+  var turn = fen.split(/\s+/)[1];
+  if (turn !== liveMySide) {
+    liveLastFen = fen;
+    liveBestMove = '';
+    liveLastScore = null;
+    liveLastSan = '';
+    var waitingMove = document.getElementById('cc-live-bestmove');
+    var waitingEval = document.getElementById('cc-live-evaluation');
+    var waitingDepth = document.getElementById('cc-live-depth-result');
+    if (waitingMove) waitingMove.textContent = '—';
+    if (waitingEval) waitingEval.textContent = '—';
+    if (waitingDepth) waitingDepth.textContent = '—';
+    drawLiveMiniBoard('');
+    liveStatus('Opponent’s turn — waiting for your turn. No opponent moves are shown.');
+    return;
+  }
   if (fen === liveLastFen || searching) return;
   liveLastFen = fen;
   var moveEl = document.getElementById('cc-live-bestmove');
@@ -937,6 +957,8 @@ function updateLivePosition() {
 function startLiveAnalysis() {
   if (!ready || searching || reviewing || liveEnabled || !worker) return;
   var depthField = document.getElementById('cc-live-depth');
+  var sideField = document.getElementById('cc-live-side');
+  liveMySide = sideField && sideField.value === 'b' ? 'b' : 'w';
   liveDepth = Math.max(6, Math.min(20, Number(depthField && depthField.value) || 12));
   liveEnabled = true;
   liveLastFen = '';
@@ -983,6 +1005,18 @@ function showTab(tab) {
     content.innerHTML = liveHTML();
     document.getElementById('cc-live-start').addEventListener('click', startLiveAnalysis);
     document.getElementById('cc-live-stop').addEventListener('click', stopLiveAnalysis);
+    var liveSideField = document.getElementById('cc-live-side');
+    if (liveSideField) {
+      liveSideField.value = liveMySide;
+      liveSideField.addEventListener('change', function () {
+        liveMySide = liveSideField.value === 'b' ? 'b' : 'w';
+        liveLastFen = '';
+        liveBestMove = '';
+        liveLastScore = null;
+        liveLastSan = '';
+        if (liveEnabled) updateLivePosition();
+      });
+    }
     engineButtons();
     if (ready) liveStatus(liveEnabled ? 'Live analysis is running.' : 'Stockfish ready. Start live analysis when your board is ready.');
     else loadEngine();
