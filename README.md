@@ -1,34 +1,43 @@
 # Chess Companion Engine
 
-Static hosting repository for the Chess Companion browser userscript.
+This public repository hosts the browser engine assets used by the Chess Companion Tampermonkey userscript.
 
-## Engine files
+## Included engine
 
-Place the official **Stockfish.js single-threaded Lite** browser distribution in the repository root:
+The `engine/` directory contains the unmodified single-threaded Stockfish.js Lite browser distribution from npm package `stockfish@19.0.2`, plus its GPL license text:
 
-- `stockfish.js`
-- `stockfish.wasm`
+- `stockfish-19-lite-single.js`
+- `stockfish-19-lite-single.wasm`
+- `Copying.txt`
 
-Use the official Stockfish.js package release and preserve its accompanying license/copyright notices. Do not rename files unless you also update the worker loader in the userscript.
+The source distribution is published by the Stockfish.js project: https://github.com/nmrugg/stockfish.js
 
-## GitHub Pages
+## Enable hosting with GitHub Pages
 
-After adding the files, enable GitHub Pages:
+One-time repository setup:
 
 1. Open **Settings → Pages**.
-2. Under **Build and deployment**, select **Deploy from a branch**.
-3. Choose `main` and `/(root)`.
-4. Save.
+2. Under **Build and deployment**, set **Source** to **GitHub Actions**.
+3. Open the **Actions** tab.
+4. Choose **Deploy Stockfish Engine to GitHub Pages**, then choose **Run workflow**.
 
-The engine worker URLs will then be:
+After the Pages deployment succeeds, these public URLs should be available:
 
-```
-https://daemmerwolken.github.io/chess-companion-engine/stockfish.js
-https://daemmerwolken.github.io/chess-companion-engine/stockfish.wasm
-```
+- https://daemmerwolken.github.io/chess-companion-engine/stockfish-19-lite-single.js
+- https://daemmerwolken.github.io/chess-companion-engine/stockfish-19-lite-single.wasm
 
-## Important
+The deploy workflow uploads the contents of `engine/` to the root of the Pages site.
 
-Do not upload an engine binary unless it comes from the official Stockfish.js distribution. Include the exact license files from that distribution.
+## Install the userscript
 
-This repository currently contains hosting instructions only; the engine binaries must still be added and GitHub Pages enabled before these URLs work.
+The complete userscript is stored at:
+
+https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
+
+Import that file into Tampermonkey after Pages is successfully deployed.
+
+The userscript downloads both engine assets with Tampermonkey's cross-origin request permission, creates local Blob URLs, then starts the Stockfish JavaScript itself as a Worker and passes the WASM Blob URL in the Worker URL fragment. This avoids the earlier nested `importScripts()` loader.
+
+## Scope
+
+The engine tab analyses manually supplied FEN study positions. It is intended for study, completed-game review, and bot-game analysis—not live assistance during games against human opponents.
