@@ -1,8 +1,9 @@
 // ==UserScript==
 // @name         Chess Companion - Stockfish
 // @namespace    chess-companion
-// @version      1.0.0
-// @description  Chess.com study companion with Stockfish analysis
+// @version      1.1.0
+// @require      https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js
+// @description  Post-game move-by-move Stockfish review for Chess.com
 // @match        https://www.chess.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      daemmerwolken.github.io
@@ -41,7 +42,12 @@ style.textContent = [
 '#cc-engine textarea,#cc-engine input {width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;font-family:monospace;}',
 '#cc-engine label {display:block;font-size:12px;color:#c5cad5;}',
 '#cc-engine .cc-result {background:#292f3b;padding:10px;border-radius:8px;margin-top:10px;font-size:13px;line-height:1.8;}',
-'#cc-engine .cc-row {display:flex;gap:7px;} #cc-engine .cc-row button {flex:1;}'
+'#cc-engine .cc-row {display:flex;gap:7px;} #cc-engine .cc-row button, #cc-review .cc-row button {flex:1;}',
+'#cc-review-status {font-size:12px;color:#c5cad5;margin-top:10px;}',
+'#cc-review-results {overflow-x:auto;max-height:360px;margin-top:10px;}',
+'#cc-review-results table {border-collapse:collapse;width:100%;font-size:10px;white-space:nowrap;}',
+'#cc-review-results th,#cc-review-results td {padding:5px 4px;border-bottom:1px solid #444b5a;text-align:left;}',
+'#cc-review-summary {font-size:11px;color:#d9dfeb;margin-top:8px;line-height:1.5;}'
 ].join('\n');
 document.head.appendChild(style);
 
@@ -52,6 +58,7 @@ panel.innerHTML = [
 '<div id="cc-tabs">',
 '<button data-tab="analysis" class="active">Analysis</button>',
 '<button data-tab="engine">Engine</button>',
+'<button data-tab="review">Review</button>',
 '<button data-tab="history">History</button>',
 '<button data-tab="appearance">Style</button>',
 '</div>',
@@ -74,6 +81,9 @@ var wasmBlobURL = null;
 var ready = false;
 var loading = false;
 var searching = false;
+var reviewing = false;
+var reviewStopRequested = false;
+var reviewSearchWaiter = null;
 var startupTimer = null;
 var searchTimer = null;
 
@@ -160,13 +170,19 @@ function engineHTML() {
 function engineStatus(message) {
   var el = document.getElementById('cc-engine-status');
   if (el) el.textContent = message;
+  var reviewEl = document.getElementById('cc-review-status');
+  if (reviewEl && !reviewing) reviewEl.textContent = message;
 }
 
 function engineButtons() {
   var start = document.getElementById('cc-start');
   var stop = document.getElementById('cc-stop');
-  if (start) start.disabled = !ready || searching;
-  if (stop) stop.disabled = !searching;
+  var reviewStart = document.getElementById('cc-review-start');
+  var reviewStop = document.getElementById('cc-review-stop');
+  if (start) start.disabled = !ready || searching || reviewing;
+  if (stop) stop.disabled = !searching || reviewing;
+  if (reviewStart) reviewStart.disabled = !ready || searching || reviewing;
+  if (reviewStop) reviewStop.disabled = !reviewing;
 }
 
 // PRIVILEGED DOWNLOAD
@@ -194,6 +210,14 @@ function gmRequest(url, responseType) {
 
 function cleanupWorker() {
   clearTimeout(startupTimer);
+  if (reviewSearchWaiter) {
+    clearTimeout(reviewSearchWaiter.timeout);
+    var pendingReviewSearch = reviewSearchWaiter;
+    reviewSearchWaiter = null;
+    pendingReviewSearch.reject(new Error('Stockfish worker stopped.'));
+  }
+  reviewing = false;
+  reviewStopRequested = true;
   clearTimeout(searchTimer);
   if (worker) {
     worker.terminate();
@@ -307,6 +331,9 @@ function handleEngineMessage(message) {
   if (text.indexOf('info ') === 0) {
     var depth = text.match(/\bdepth (\d+)/);
     var score = text.match(/\bscore (cp|mate) (-?\d+)/);
+    if (score && reviewSearchWaiter) {
+      reviewSearchWaiter.score = { type: score[1], value: Number(score[2]) };
+    }
     var nodes = text.match(/\bnodes (\d+)/);
     var pv = text.match(/\bpv ((?:[a-h][1-8]){2}[qrbn]?)/);
 
@@ -337,6 +364,15 @@ function handleEngineMessage(message) {
 
   if (text.indexOf('bestmove ') === 0) {
     var move = text.split(/\s+/)[1];
+    if (reviewSearchWaiter) {
+      var completedSearch = reviewSearchWaiter;
+      reviewSearchWaiter = null;
+      clearTimeout(completedSearch.timeout);
+      searching = false;
+      completedSearch.resolve({ score: completedSearch.score, bestmove: move });
+      engineButtons();
+      return;
+    }
     var moveEl = document.getElementById('cc-bestmove');
     if (moveEl) moveEl.textContent = move === '(none)' ? 'No legal move' : move;
     searching = false;
@@ -377,7 +413,7 @@ function validFen(fen) {
 // ANALYSIS CONTROLS
 
 function startAnalysis() {
-  if (!ready || searching || !worker) return;
+  if (!ready || searching || reviewing || !worker) return;
 
   var fen = document.getElementById('cc-fen').value.trim();
   if (!validFen(fen)) {
@@ -420,11 +456,262 @@ function startAnalysis() {
 }
 
 function stopAnalysis() {
+  if (reviewing) {
+    stopGameReview();
+    return;
+  }
   if (!worker || !searching) return;
   worker.postMessage('stop');
   searching = false;
   clearTimeout(searchTimer);
   engineStatus('Analysis stopped.');
+  engineButtons();
+}
+
+
+// COMPLETED-GAME REVIEW
+// PGN is parsed locally; Stockfish evaluates the position before and after each played move.
+// This feature is intended for games that have already finished.
+
+function reviewHTML() {
+  return [
+    '<div id="cc-review">',
+    '<strong>♟ Completed-game review</strong>',
+    '<p style="font-size:11px;color:#aeb6c5;line-height:1.5">Paste the PGN of a finished game from Chess.com. Stockfish will examine both the position before and after every move.</p>',
+    '<label for="cc-pgn" style="display:block;font-size:12px;color:#c5cad5">Game PGN</label>',
+    '<textarea id="cc-pgn" rows="7" placeholder="[Event ...]&#10;1. e4 e5 2. Nf3 Nc6 ..."></textarea>',
+    '<label for="cc-review-depth" style="display:block;font-size:12px;color:#c5cad5">Review depth (6–16)</label>',
+    '<input id="cc-review-depth" type="number" min="6" max="16" value="10" style="width:100%;box-sizing:border-box;padding:8px;margin:5px 0 10px;border-radius:6px;border:1px solid #555d6d;background:#171a21;color:white;">',
+    '<div class="cc-row"><button id="cc-review-start" disabled>Review all moves</button><button id="cc-review-stop" disabled>Stop</button></div>',
+    '<div id="cc-review-status">Preparing Stockfish...</div>',
+    '<div id="cc-review-summary"></div>',
+    '<div id="cc-review-results"><table><thead><tr><th>Move</th><th>Played</th><th>Best</th><th>Loss</th><th>Grade</th></tr></thead><tbody id="cc-review-body"></tbody></table></div>',
+    '<p style="font-size:10px;color:#9099a9;line-height:1.4">Move grades are approximate and depend on analysis depth. Review finished games only, not live games.</p>',
+    '</div>'
+  ].join('');
+}
+
+function reviewStatus(message) {
+  var el = document.getElementById('cc-review-status');
+  if (el) el.textContent = message;
+}
+
+function scoreAsCentipawns(score) {
+  if (!score) return null;
+  if (score.type === 'cp') return score.value;
+  var sign = score.value >= 0 ? 1 : -1;
+  return sign * (100000 - Math.abs(score.value) * 100);
+}
+
+function reviewFen(fen, depth) {
+  return new Promise(function (resolve, reject) {
+    if (!worker || !ready) {
+      reject(new Error('Stockfish is not ready.'));
+      return;
+    }
+
+    var request = { score: null, resolve: resolve, reject: reject, timeout: null };
+    reviewSearchWaiter = request;
+    searching = true;
+    engineButtons();
+
+    worker.postMessage('position fen ' + fen);
+    worker.postMessage('go depth ' + depth);
+
+    request.timeout = setTimeout(function () {
+      if (reviewSearchWaiter !== request) return;
+      reviewSearchWaiter = null;
+      searching = false;
+      worker.postMessage('stop');
+      engineButtons();
+      reject(new Error('Stockfish search timed out. Try a lower review depth.'));
+    }, 120000);
+  });
+}
+
+function parseCompletedPgn(pgn) {
+  if (typeof Chess !== 'function') {
+    throw new Error('The PGN parser did not load. Reinstall the updated script.');
+  }
+
+  var resultTag = pgn.match(/^\s*\[Result\s+"(1-0|0-1|1\/2-1\/2)"\]/mi);
+  var endingResult = /(?:1-0|0-1|1\/2-1\/2)\s*$/.test(pgn.trim());
+  if (!resultTag && !endingResult) {
+    throw new Error('This does not look like a finished game PGN. Export the PGN after the game ends.');
+  }
+
+  var parser = new Chess();
+  var parsed = parser.load_pgn(pgn, { sloppy: true });
+  if (!parsed) throw new Error('Chess.com PGN could not be parsed. Paste the complete PGN export.');
+
+  var history = parser.history({ verbose: true });
+  if (!history || !history.length) throw new Error('No moves were found in this PGN.');
+  if (history.length > 300) throw new Error('This PGN has more than 300 plies; please use a single standard game.');
+
+  var fenTag = pgn.match(/^\s*\[FEN\s+"([^"]+)"\]/mi);
+  var replay = fenTag ? new Chess(fenTag[1]) : new Chess();
+  var moves = [];
+
+  history.forEach(function (move) {
+    var before = replay.fen();
+    var applied = replay.move(move.san, { sloppy: true });
+    if (!applied) throw new Error('Could not replay move ' + move.san + '.');
+    var after = replay.fen();
+    var fields = before.split(/\s+/);
+    var moveNumber = Number(fields[5]) || 1;
+    moves.push({
+      number: moveNumber + (fields[1] === 'b' ? '...' : '.'),
+      san: move.san,
+      uci: move.from + move.to + (move.promotion || ''),
+      before: before,
+      after: after
+    });
+  });
+
+  return moves;
+}
+
+function uciToSan(fen, uci) {
+  if (!uci || uci === '(none)' || uci.length < 4 || typeof Chess !== 'function') return uci || '—';
+  try {
+    var position = new Chess(fen);
+    var result = position.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci.length > 4 ? uci.slice(4, 5) : undefined
+    });
+    return result ? result.san : uci;
+  } catch (error) {
+    return uci;
+  }
+}
+
+function gradeMove(loss, sameAsBest) {
+  if (sameAsBest) return 'Best';
+  if (loss === null || !Number.isFinite(loss)) return 'Unrated';
+  if (loss <= 20) return 'Excellent';
+  if (loss <= 50) return 'Good';
+  if (loss <= 100) return 'Inaccuracy';
+  if (loss <= 200) return 'Mistake';
+  return 'Blunder';
+}
+
+function appendReviewRow(move, best, loss, grade) {
+  var body = document.getElementById('cc-review-body');
+  if (!body) return;
+
+  var row = document.createElement('tr');
+  [move.number, move.san, best, loss === null ? '—' : Math.round(loss) + ' cp', grade]
+    .forEach(function (value) {
+      var cell = document.createElement('td');
+      cell.textContent = value;
+      row.appendChild(cell);
+    });
+  body.appendChild(row);
+}
+
+function setReviewTabLock(locked) {
+  tabs.forEach(function (button) {
+    button.disabled = locked && button.dataset.tab !== 'review';
+  });
+}
+
+async function runGameReview() {
+  if (reviewing || !ready || !worker) return;
+
+  var pgnField = document.getElementById('cc-pgn');
+  var depthField = document.getElementById('cc-review-depth');
+  var pgn = pgnField ? pgnField.value.trim() : '';
+
+  if (!pgn) {
+    reviewStatus('Paste the PGN of a completed game first.');
+    return;
+  }
+
+  var moves;
+  try {
+    moves = parseCompletedPgn(pgn);
+  } catch (error) {
+    reviewStatus(error.message);
+    return;
+  }
+
+  var depth = Math.max(6, Math.min(16, Number(depthField && depthField.value) || 10));
+  var tbody = document.getElementById('cc-review-body');
+  var summary = document.getElementById('cc-review-summary');
+  if (tbody) tbody.replaceChildren();
+  if (summary) summary.textContent = '';
+
+  reviewing = true;
+  reviewStopRequested = false;
+  setReviewTabLock(true);
+  engineButtons();
+
+  worker.postMessage('setoption name UCI_LimitStrength value false');
+  worker.postMessage('ucinewgame');
+
+  var reviewed = 0;
+  var counts = { Best: 0, Excellent: 0, Good: 0, Inaccuracy: 0, Mistake: 0, Blunder: 0, Unrated: 0 };
+
+  try {
+    for (var i = 0; i < moves.length; i++) {
+      if (reviewStopRequested) break;
+
+      var move = moves[i];
+      reviewStatus('Analysing ' + (i + 1) + ' / ' + moves.length +
+        ' plies at depth ' + depth + ' — ' + move.number + ' ' + move.san);
+
+      var before = await reviewFen(move.before, depth);
+      if (reviewStopRequested) break;
+
+      var after = await reviewFen(move.after, depth);
+      if (reviewStopRequested) break;
+
+      var bestSan = uciToSan(move.before, before.bestmove);
+      var beforeScore = scoreAsCentipawns(before.score);
+      var afterScore = scoreAsCentipawns(after.score);
+
+      // UCI scores are from the side-to-move perspective. After the played
+      // move, the opponent is to move, so add the signed scores to estimate
+      // the loss for the player who just moved.
+      var loss = beforeScore === null || afterScore === null
+        ? null
+        : Math.max(0, beforeScore + afterScore);
+
+      var grade = gradeMove(loss, before.bestmove === move.uci);
+      counts[grade] = (counts[grade] || 0) + 1;
+      appendReviewRow(move, bestSan, loss, grade);
+      reviewed++;
+    }
+
+    if (reviewStopRequested) {
+      reviewStatus('Review stopped. ' + reviewed + ' of ' + moves.length + ' plies analysed.');
+    } else {
+      reviewStatus('Review complete — all ' + reviewed + ' plies analysed.');
+    }
+    if (summary) {
+      summary.textContent = 'Best: ' + counts.Best +
+        ' · Excellent: ' + counts.Excellent +
+        ' · Good: ' + counts.Good +
+        ' · Inaccuracies: ' + counts.Inaccuracy +
+        ' · Mistakes: ' + counts.Mistake +
+        ' · Blunders: ' + counts.Blunder;
+    }
+  } catch (error) {
+    reviewStatus('Review interrupted: ' + error.message);
+  } finally {
+    reviewing = false;
+    reviewStopRequested = false;
+    setReviewTabLock(false);
+    engineButtons();
+  }
+}
+
+function stopGameReview() {
+  if (!reviewing) return;
+  reviewStopRequested = true;
+  reviewStatus('Stopping after the current Stockfish search...');
+  if (reviewSearchWaiter && worker) worker.postMessage('stop');
   engineButtons();
 }
 
@@ -447,6 +734,15 @@ function showTab(tab) {
     document.getElementById('cc-stop').addEventListener('click', stopAnalysis);
     engineButtons();
     if (ready) engineStatus('Stockfish ready.');
+    else loadEngine();
+  }
+
+  if (tab === 'review') {
+    content.innerHTML = reviewHTML();
+    document.getElementById('cc-review-start').addEventListener('click', runGameReview);
+    document.getElementById('cc-review-stop').addEventListener('click', stopGameReview);
+    engineButtons();
+    if (ready) reviewStatus('Stockfish ready. Paste a completed-game PGN to begin.');
     else loadEngine();
   }
 
