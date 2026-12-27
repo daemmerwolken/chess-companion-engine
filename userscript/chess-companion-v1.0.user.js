@@ -901,7 +901,7 @@ async function analyseLivePosition(fen) {
       liveLastSan = '';
       return;
     }
-    if (latestFen.split(/\\s+/)[1] !== liveMySide) {
+    if (latestFen.split(/\s+/)[1] !== liveMySide) {
       liveBestMove = '';
       liveLastScore = null;
       liveLastSan = '';
