@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess Companion - Stockfish
 // @namespace    chess-companion
-// @version      1.4.0
+// @version      1.4.1
 // @require      https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js
 // @downloadURL  https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
 // @updateURL    https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
@@ -1066,6 +1066,9 @@ function squareCenter(square, rect, flipped) {
 }
 
 function dispatchBoardInput(type, point, buttons) {
+  if (!autoPlayEnabled || !isConfirmedBotPage()) {
+    throw new Error('Bot-only auto-play guard blocked board input.');
+  }
   var target = document.elementFromPoint(point.x, point.y) || findBoard();
   if (!target) throw new Error('Chessboard target not found.');
 
