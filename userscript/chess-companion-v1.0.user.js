@@ -3,6 +3,8 @@
 // @namespace    chess-companion
 // @version      1.1.0
 // @require      https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js
+// @downloadURL  https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
+// @updateURL    https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
 // @description  Post-game move-by-move Stockfish review for Chess.com
 // @match        https://www.chess.com/*
 // @grant        GM_xmlhttpRequest
