@@ -901,6 +901,20 @@ async function analyseLivePosition(fen) {
       liveLastSan = '';
       return;
     }
+    if (latestFen.split(/\\s+/)[1] !== liveMySide) {
+      liveBestMove = '';
+      liveLastScore = null;
+      liveLastSan = '';
+      var hiddenMove = document.getElementById('cc-live-bestmove');
+      var hiddenEval = document.getElementById('cc-live-evaluation');
+      var hiddenDepth = document.getElementById('cc-live-depth-result');
+      if (hiddenMove) hiddenMove.textContent = '—';
+      if (hiddenEval) hiddenEval.textContent = '—';
+      if (hiddenDepth) hiddenDepth.textContent = '—';
+      drawLiveMiniBoard('');
+      liveStatus('Opponent’s turn — waiting for your turn. No opponent moves are shown.');
+      return;
+    }
 
     liveBestMove = result.bestmove === '(none)' ? '' : result.bestmove;
     liveLastScore = result.score;
