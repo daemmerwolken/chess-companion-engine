@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess Companion - Stockfish
 // @namespace    chess-companion
-// @version      1.2.0
+// @version      1.2.1
 // @require      https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js
 // @downloadURL  https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
 // @updateURL    https://raw.githubusercontent.com/daemmerwolken/chess-companion-engine/main/userscript/chess-companion-v1.0.user.js
@@ -100,6 +100,8 @@ var liveLastFen = '';
 var liveDepth = 12;
 var liveSearchWaiter = null;
 var liveBestMove = '';
+var liveLastScore = null;
+var liveLastSan = '';
 var startupTimer = null;
 var searchTimer = null;
 
@@ -891,11 +893,15 @@ async function analyseLivePosition(fen) {
     if (latestFen !== fen) {
       liveStatus('The board changed during analysis. Checking the new position...');
       liveLastFen = '';
+      liveLastScore = null;
+      liveLastSan = '';
       return;
     }
 
     liveBestMove = result.bestmove === '(none)' ? '' : result.bestmove;
+    liveLastScore = result.score;
     var san = uciToSan(fen, liveBestMove);
+    liveLastSan = san;
     var moveEl = document.getElementById('cc-live-bestmove');
     var evalEl = document.getElementById('cc-live-evaluation');
     var depthEl = document.getElementById('cc-live-depth-result');
@@ -935,6 +941,8 @@ function startLiveAnalysis() {
   liveEnabled = true;
   liveLastFen = '';
   liveBestMove = '';
+  liveLastScore = null;
+  liveLastSan = '';
   worker.postMessage('setoption name UCI_LimitStrength value false');
   worker.postMessage('ucinewgame');
   engineButtons();
@@ -978,7 +986,21 @@ function showTab(tab) {
     engineButtons();
     if (ready) liveStatus(liveEnabled ? 'Live analysis is running.' : 'Stockfish ready. Start live analysis when your board is ready.');
     else loadEngine();
-    if (liveEnabled) updateLivePosition();
+    if (liveEnabled) {
+      var cachedFen = readCurrentFen();
+      if (cachedFen && cachedFen === liveLastFen && liveLastScore) {
+        var cachedMoveEl = document.getElementById('cc-live-bestmove');
+        var cachedEvalEl = document.getElementById('cc-live-evaluation');
+        var cachedDepthEl = document.getElementById('cc-live-depth-result');
+        if (cachedMoveEl) cachedMoveEl.textContent = liveLastSan || 'No legal move';
+        if (cachedEvalEl) cachedEvalEl.textContent = formatLiveScore(liveLastScore);
+        if (cachedDepthEl) cachedDepthEl.textContent = liveDepth;
+        drawLiveMiniBoard(liveBestMove);
+        liveStatus(liveBestMove ? 'Best move is highlighted: yellow = from, green = to.' : 'No legal move in this position.');
+      } else {
+        updateLivePosition();
+      }
+    }
   }
 
   if (tab === 'review') {
